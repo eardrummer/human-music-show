@@ -1,0 +1,423 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Server Screen — Live Vote</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="https://unpkg.com/qrcodejs@1.0.0/qrcode.min.js"></script>
+  <style>
+    :root {
+      --fg:#f5f5f5; --bg:#0b0b0b; --accent:#7aa2ff; --muted:#333; --dyn:#ff4d4d;
+      /* theme (can be changed per round by JS) */
+      --barA:#22d3ee; --barB:#4ade80;
+    }
+    * { box-sizing: border-box; }
+    body { margin:0; background:var(--bg); color:var(--fg);
+      font:600 18px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; }
+
+    header { display:flex; align-items:center; gap:18px;
+      padding:12px 16px; border-bottom:1px solid var(--muted); }
+    .qr { display:flex; align-items:center; gap:14px; }
+    .qr .box { width:140px; height:140px; background:#111; border:1px solid #222; border-radius:10px;
+      display:flex; align-items:center; justify-content:center; padding:10px; }
+    .qr .text { font-weight:800; font-size:22px; line-height:1.2; }
+    .subcount { font-size: 14px; opacity:.9; margin-top:4px; }
+    .subcount .dyn { color: var(--dyn); font-weight: 800; }
+    /* Animated show title (top-right) */
+    .brand{
+      margin-left:auto;
+      font-weight:1000;
+      letter-spacing:.8px;
+      font-size: clamp(30px, 2.2vw, 28px);
+      background: linear-gradient(90deg,#a78bfa,#f472b6,#f59e0b,#22d3ee);
+      background-size: 300% 100%;
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+      animation: hueSlide 6s ease-in-out infinite alternate,
+                floaty   5s ease-in-out infinite;
+      filter: drop-shadow(0 0 6px rgba(164,236,255,.25));
+    }
+
+    @keyframes hueSlide{
+      0%{ background-position: 0% 50%; }
+      100%{ background-position: 100% 50%; }
+    }
+
+    @keyframes floaty{
+      0%,100%{ transform: translateY(0); }
+      50%{ transform: translateY(-2px); }
+    }
+
+    .timer-wrap { height:18px; background:#1a1a1a; border:1px solid #222; margin:8px 16px 0;
+      border-radius:8px; overflow:hidden; }
+    .timer-bar { height:100%; width:0%; background:linear-gradient(90deg,var(--accent),#a0e1ff);
+      transition:width .08s linear; }
+
+    .callout {
+      text-align:center; margin:10px 16px 0; font-size:clamp(20px,3.2vw,36px);
+      font-weight:900; letter-spacing:.4px; line-height:1.2;
+    }
+    .callout .sub { display:block; opacity:.9; letter-spacing:1px; margin-top:6px; }
+
+    main { padding:16px; min-height:calc(100dvh - 180px);
+      display:flex; align-items:center; justify-content:center; flex-direction:column; }
+    body.voting main { justify-content:flex-start; }           /* anchor toward top during voting */
+    body.voting .vresults-wrap { transform: translateY(-5px); } 
+
+    /* IDLE */
+    .idle-qr { display:flex; align-items:center; justify-content:center; margin-top:4vh; }
+    .idle-qr .box { width:180px; height:180px; background:#111; border:1px solid #222; border-radius:12px;
+      display:flex; align-items:center; justify-content:center; padding:12px; }
+    .idle-qr .text { text-align:center; margin-top:10px; font-weight:800; font-size:22px; }
+    .idle-count { font-size:clamp(28px,6vw,72px); text-align:center; opacity:.95; margin-top:16px; }
+    .idle-count .dyn { color: var(--dyn); }
+
+    /* VERTICAL RESULTS (taller) */
+    .vresults-wrap { width:100%; max-width:1200px; margin-top:12px;
+      display:flex; flex-direction:column; align-items:center; gap:16px; }
+    .vresults { display:flex; align-items:flex-end; justify-content:center; gap:22px;
+      height:56vh; padding:12px 6px; border-bottom:1px dashed #2a2a2a; width:100%; }
+    .vcol { width:clamp(70px,10vw,150px); display:flex; flex-direction:column; align-items:center; gap:8px; }
+    .vbar { width:100%; height:46vh; background:#0e0e0e; border:1px solid #1b1b1b; border-radius:12px;
+      display:flex; align-items:flex-end; justify-content:center; overflow:hidden; }
+    .vfill {
+      width:100%; height:0%;
+      background: linear-gradient(180deg, var(--barA), var(--barB));
+      transition: height .15s ease-out;
+      border-top-left-radius:10px; border-top-right-radius:10px;
+    }
+    .vlabel { text-align:center; opacity:.9; }
+    .vvalue { opacity:.8; font-size:14px; min-height: 1em; }
+
+    /* Winner / Top-3 display */
+    .winner {
+      text-align:center; font-size:clamp(40px,7vw,96px); margin-top:10px; letter-spacing:.5px;
+      font-weight:1000;
+    }
+    .pop { animation: popIn .6s ease-out both, shimmer 2.2s ease-in-out infinite alternate; }
+    @keyframes popIn { 0%{transform:scale(.6);opacity:0;} 60%{transform:scale(1.08);opacity:1;} 100%{transform:scale(1);} }
+    @keyframes shimmer { 0%{text-shadow:0 0 12px rgba(255,255,255,.12);} 100%{text-shadow:0 0 26px rgba(164,236,255,.35);} }
+
+    /* Equal top-3 list (bigger + spaced) */
+    .equal-three {
+      margin-top: 18px;
+      text-align: center;
+      font-size: clamp(40px, 6.5vw, 96px);
+      line-height: 1.28;
+      font-weight: 1000;
+      letter-spacing: 0.5px;
+    }
+    .equal-three .line {
+      display: block;
+      margin: 10px 0;
+    }
+
+    /* Confetti canvas */
+    #confetti {
+      position: fixed; inset: 0; width: 100%; height: 100%;
+      pointer-events: none; z-index: 5;
+    }
+
+    .hidden { display:none; }
+  </style>
+</head>
+<body>
+  <header>
+    <!-- HEADER QR (shown during voting/results) -->
+    <div id="headerQR" class="qr hidden">
+      <div class="box"><div id="qrcodeHeader"></div></div>
+      <div>
+        <div class="text">Join here</div>
+        <div id="headerCount" class="subcount"><span class="dyn">0</span> joined</div>
+      </div>
+    </div>
+    <div class="brand">The Human Music Show!</div>
+  </header>
+
+  <div class="timer-wrap"><div id="timer" class="timer-bar"></div></div>
+  <div id="callout" class="callout hidden"></div>
+
+  <main>
+    <!-- IDLE VIEW -->
+    <div id="idleGroup">
+      <div class="idle-qr" id="idleQRwrap">
+        <div class="box"><div id="qrcodeIdle"></div></div>
+      </div>
+      <div class="idle-qr"><div class="text">Join here</div></div>
+      <div id="idle" class="idle-count"><span class="dyn">0</span> people have joined</div>
+    </div>
+
+    <!-- VOTING/RESULTS VIEW -->
+    <div id="voteUI" class="vresults-wrap hidden">
+      <div id="vresults" class="vresults"></div>
+      <div id="winner" class="winner"></div>
+      <div id="equalTop" class="equal-three hidden"></div>
+    </div>
+  </main>
+
+  <!-- Confetti canvas -->
+  <canvas id="confetti" class="hidden"></canvas>
+
+  <script>
+    const socket = io();
+    socket.emit("role:join", { role: "display" });
+
+    const timerBar = document.getElementById("timer");
+    const callout  = document.getElementById("callout");
+    const idleGroup= document.getElementById("idleGroup");
+    const idleEl   = document.getElementById("idle");
+    const voteWrap = document.getElementById("voteUI");
+    const vresults = document.getElementById("vresults");
+    const winnerEl = document.getElementById("winner");
+    const equalTop = document.getElementById("equalTop");
+    const headerQR = document.getElementById("headerQR");
+    const headerCount = document.getElementById("headerCount");
+
+    /* QR setup */
+    const joinURL = `${window.location.origin}/client`;
+    new QRCode(document.getElementById("qrcodeIdle"),   { text: joinURL, width:160, height:160, correctLevel: QRCode.CorrectLevel.M });
+    new QRCode(document.getElementById("qrcodeHeader"), { text: joinURL, width:120, height:120, correctLevel: QRCode.CorrectLevel.M });
+
+    let options = [];
+    let endTime = null;
+    let durationMs = 20000;      // will be updated from server
+    let active = false;
+    let inWinnerView = false;    // are we showing results?
+    let timerRAF = null;         // raf id for timer loop
+
+    /* Themes for bar gradient */
+    const THEMES = {
+      teal:   { a: "#22d3ee", b: "#4ade80" },
+      purple: { a: "#a78bfa", b: "#f472b6" },
+      gold:   { a: "#f59e0b", b: "#fbbf24" }
+    };
+    function applyTheme(key) {
+      const t = THEMES[key] || THEMES.teal;
+      document.documentElement.style.setProperty("--barA", t.a);
+      document.documentElement.style.setProperty("--barB", t.b);
+    }
+
+    function toIdle() {
+      document.body.classList.remove("voting");
+      active = false;
+      inWinnerView = false;
+      callout.classList.add("hidden");
+      idleGroup.classList.remove("hidden");
+      voteWrap.classList.add("hidden");
+      headerQR.classList.add("hidden");
+      vresults.classList.remove("hidden");
+      winnerEl.textContent = "";
+      winnerEl.classList.remove("pop");
+      equalTop.classList.add("hidden");
+      equalTop.innerHTML = "";
+
+      if (timerRAF) cancelAnimationFrame(timerRAF);
+      timerRAF = null;
+      timerBar.style.width = "0%";
+      stopConfetti();
+    }
+
+    function toVote() {
+      document.body.classList.add("voting");      
+      idleGroup.classList.add("hidden");
+      voteWrap.classList.remove("hidden");
+      headerQR.classList.remove("hidden");
+      winnerEl.textContent = "";
+      winnerEl.classList.remove("pop");
+      equalTop.classList.add("hidden");
+      equalTop.innerHTML = "";
+      vresults.classList.remove("hidden");   // make sure bars are visible
+      inWinnerView = false;
+    }
+
+    /* Live participant counts (idle + header) */
+    socket.on("stats:counts", ({ audienceCount }) => {
+      const n = audienceCount;
+      idleEl.innerHTML = `<span class="dyn">${n}</span> ${n === 1 ? "person has" : "people have"} joined`;
+      headerCount.innerHTML = `<span class="dyn">${n}</span> joined`;
+    });
+
+    /* Render vertical bars */
+    function renderVertical(tally) {
+      const total = Object.values(tally).reduce((a,b)=>a+b,0) || 1;
+      vresults.innerHTML = "";
+      for (const opt of options) {
+        const n = tally[opt] || 0;
+        const pct = Math.round((n / total) * 100);
+        const col = document.createElement("div");
+        col.className = "vcol";
+        col.innerHTML = `
+          <div class="vvalue">${n} (${pct}%)</div>
+          <div class="vbar"><div class="vfill" style="height:${pct}%"></div></div>
+          <div class="vlabel">${opt}</div>
+        `;
+        vresults.appendChild(col);
+      }
+    }
+
+    function tickTimer() {
+      if (!active || !endTime) { timerBar.style.width = "0%"; return; }
+      const now = Date.now();
+      const remaining = Math.max(0, endTime - now);
+      const pct = Math.max(0, Math.min(100, ((durationMs - remaining) / durationMs) * 100));
+      timerBar.style.width = pct + "%";
+      if (remaining > 0) {
+        timerRAF = requestAnimationFrame(tickTimer);
+      }
+    }
+
+    /* Voting lifecycle */
+    socket.on("vote:start", ({ options: opts, endTime: ends, serverNow, durationMs: dMs, roundLabel, roundSubtitle, theme }) => {
+      options = opts.slice();
+
+      // update duration + correct for drift
+      durationMs = dMs || 20000;
+      const drift = Date.now() - (serverNow || Date.now());
+      endTime = ends + drift;
+
+      active = true;
+      const themeKey = (theme || "teal").toString().trim().toLowerCase();
+      applyTheme(themeKey);
+      toVote();
+
+      // Round banners
+      if (roundLabel) {
+        callout.innerHTML = `${roundLabel}: Place your bets <span class="sub">${roundSubtitle || ""}</span>`;
+      } else {
+        callout.textContent = "Place your Bets now!";
+      }
+      callout.classList.remove("hidden");
+
+      if (timerRAF) cancelAnimationFrame(timerRAF);
+      const zeroTally = Object.fromEntries(options.map(o => [o, 0]));
+      renderVertical(zeroTally);
+      timerRAF = requestAnimationFrame(tickTimer);
+    });
+
+    socket.on("vote:update", ({ tally }) => {
+      if (!options.length) return;
+      renderVertical(tally);
+    });
+
+    socket.on("vote:end", ({ tally, winner, top, roundLabel }) => {
+      active = false;
+      inWinnerView = true;
+      callout.classList.add("hidden");
+      renderVertical(tally);
+      vresults.classList.add("hidden");
+      if (timerRAF) cancelAnimationFrame(timerRAF);
+      timerRAF = null;
+      timerBar.style.width = "0%";
+      headerQR.classList.remove("hidden");
+
+      // For test round (no roundLabel), show single winner text.
+      // For Rounds 1–3, show the top 3 as equal lines.
+      winnerEl.classList.remove("pop");
+      equalTop.classList.add("hidden");
+      equalTop.innerHTML = "";
+
+      if (roundLabel && Array.isArray(top) && top.length) {
+        winnerEl.textContent = ""; // no big single line
+        equalTop.classList.remove("hidden");
+        equalTop.innerHTML = top
+          .map(t => `<span class="line">${t.option}</span>`)
+          .join("");
+      } else {
+        winnerEl.textContent = winner;
+        void winnerEl.offsetWidth; // restart animation
+        winnerEl.classList.add("pop");
+      }
+
+      launchConfetti();
+      // No auto-reset; waits for your Space/Enter
+    });
+
+    /* Reset from server */
+    socket.on("vote:reset", () => {
+      if (timerRAF) cancelAnimationFrame(timerRAF);
+      timerRAF = null;
+      toIdle();
+      options = [];
+    });
+
+    /* Keys */
+    window.addEventListener("keydown", (e) => {
+      if (e.code === "Space") {
+        e.preventDefault();
+        // Always try to advance/start the next round
+        socket.emit("display:triggerVote");
+      } else if (e.code === "Enter") {
+        e.preventDefault();
+        // Enter resets to the idle start screen
+        socket.emit("display:reset");
+        toIdle();
+      }
+    });
+
+    /* -------- Confetti (tiny, dependency-free) -------- */
+    const confetti = document.getElementById("confetti");
+    const ctx = confetti.getContext("2d");
+    let confettiBits = [];
+    let confettiRAF = null;
+
+    function resizeCanvas() {
+      confetti.width = window.innerWidth;
+      confetti.height = window.innerHeight;
+    }
+    window.addEventListener("resize", resizeCanvas);
+    resizeCanvas();
+
+    function launchConfetti() {
+      confetti.classList.remove("hidden");
+      const W = confetti.width, H = confetti.height;
+      confettiBits = Array.from({ length: 140 }, () => ({
+        x: Math.random() * W,
+        y: -20 - Math.random() * 60,
+        r: 4 + Math.random() * 6,
+        vx: -1 + Math.random() * 2,
+        vy: 2 + Math.random() * 4,
+        rot: Math.random() * Math.PI,
+        vr: (-0.15 + Math.random() * 0.3),
+        color: `hsl(${Math.floor(Math.random()*360)}, 85%, 60%)`
+      }));
+      const start = performance.now();
+      const dur = 2200;
+
+      function frame(t) {
+        const elapsed = t - start;
+        ctx.clearRect(0,0,W,H);
+        confettiBits.forEach(p => {
+          p.x += p.vx;
+          p.y += p.vy;
+          p.rot += p.vr;
+          p.vy += 0.03; // gravity
+          ctx.save();
+          ctx.translate(p.x, p.y);
+          ctx.rotate(p.rot);
+          ctx.fillStyle = p.color;
+          ctx.fillRect(-p.r, -p.r/2, p.r*2, p.r);
+          ctx.restore();
+        });
+        if (elapsed < dur) {
+          confettiRAF = requestAnimationFrame(frame);
+        } else {
+          stopConfetti();
+        }
+      }
+      confettiRAF = requestAnimationFrame(frame);
+    }
+    function stopConfetti() {
+      if (confettiRAF) cancelAnimationFrame(confettiRAF);
+      confettiRAF = null;
+      confettiBits = [];
+      ctx.clearRect(0,0,confetti.width, confetti.height);
+      confetti.classList.add("hidden");
+    }
+
+    // Start idle
+    toIdle();
+  </script>
+</body>
+</html>
